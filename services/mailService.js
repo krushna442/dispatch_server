@@ -171,154 +171,174 @@ export async function notifyPlanAdd({ uploader, plans, customerName, vendorCode,
   try {
     if (!plans || plans.length === 0) return;
 
-    const recipients = await getSubscribedRecipients('plan_add', customerName, vendorCode);
-    if (recipients.length === 0) return;
-
-    const totalQuantity = plans.reduce((acc, p) => acc + (Number(p.quantity) || 0), 0);
-    const totalParts = plans.length;
-
-    const custInfo = getCustomerInfo(customerName, vendorCode);
-    const customerDisplay = custInfo ? custInfo.displayName : (customerName || 'Multiple Customers');
-
-    const subject = formatSubject(
-      `Dispatch Plan Added (${totalParts} Parts, ${totalQuantity} Total Qty) by ${uploader?.name || uploader?.username || 'Admin'}`,
-      customerName,
-      vendorCode
-    );
-
-    // Build Excel attachment containing the added dispatch plan(s)
-    const excelRows = [
-      ['SR No', 'Customer Name', 'Vendor Code', 'Part Number', 'Quantity', 'Schedule Date', 'Plan Date', 'Added By']
-    ];
-
-    plans.forEach((p, idx) => {
-      excelRows.push([
-        idx + 1,
-        p.customer_name || customerDisplay,
-        p.vendor_code || vendorCode || '—',
-        p.part_number,
-        Number(p.quantity) || 0,
-        p.schedule_date || p.plan_date || new Date().toISOString().split('T')[0],
-        p.plan_date || new Date().toISOString().split('T')[0],
-        uploader?.name || uploader?.username || 'Admin'
-      ]);
-    });
-
-    const ws = XLSX.utils.aoa_to_sheet(excelRows);
-    ws['!cols'] = [
-      { wch: 8 },  // SR No
-      { wch: 25 }, // Customer Name
-      { wch: 14 }, // Vendor Code
-      { wch: 18 }, // Part Number
-      { wch: 12 }, // Quantity
-      { wch: 16 }, // Schedule Date
-      { wch: 16 }, // Plan Date
-      { wch: 20 }, // Added By
-    ];
-
-    // Header styling
-    for (let c = 0; c < 8; c++) {
-      const addr = XLSX.utils.encode_cell({ r: 0, c });
-      if (ws[addr]) {
-        ws[addr].s = {
-          fill: { fgColor: { rgb: '0F766E' } },
-          font: { color: { rgb: 'FFFFFF' }, bold: true },
-          alignment: { horizontal: 'center', vertical: 'center' }
-        };
+    // Group plans by normalized customer so multi-customer Excel imports send scoped emails with customer-first subjects
+    const groups = new Map();
+    for (const p of plans) {
+      const cName = p.customer_name || customerName || null;
+      const vCode = p.vendor_code || vendorCode || null;
+      const info = getCustomerInfo(cName, vCode);
+      const groupKey = info ? info.code : (cName || 'DEFAULT');
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, {
+          customerName: info ? info.presetName : cName,
+          vendorCode: info ? info.code : vCode,
+          items: []
+        });
       }
+      groups.get(groupKey).items.push(p);
     }
 
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Dispatch_Plan');
-    const excelBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    for (const group of groups.values()) {
+      const groupPlans = group.items;
+      const recipients = await getSubscribedRecipients('plan_add', group.customerName, group.vendorCode);
+      if (recipients.length === 0) continue;
 
-    // HTML Table Preview (Top 10 parts)
-    const previewRows = plans.slice(0, 10).map((p, i) => `
-      <tr style="border-bottom: 1px solid #e2e8f0; font-size: 12px;">
-        <td style="padding: 8px 10px; text-align: center; border: 1px solid #cbd5e1;">${i + 1}</td>
-        <td style="padding: 8px 12px; font-family: monospace; font-weight: 700; border: 1px solid #cbd5e1; color: #0f172a;">${p.part_number}</td>
-        <td style="padding: 8px 10px; text-align: center; border: 1px solid #cbd5e1;">${p.customer_name || customerDisplay}</td>
-        <td style="padding: 8px 10px; text-align: right; font-weight: 700; color: #0d9488; border: 1px solid #cbd5e1;">${p.quantity}</td>
-        <td style="padding: 8px 10px; text-align: center; border: 1px solid #cbd5e1;">${p.schedule_date || p.plan_date || '—'}</td>
-      </tr>
-    `).join('');
+      const totalQuantity = groupPlans.reduce((acc, p) => acc + (Number(p.quantity) || 0), 0);
+      const totalParts = groupPlans.length;
 
-    const html = `
-      <div style="font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;">
-        <div style="background: linear-gradient(135deg, #0284c7 0%, #0f766e 100%); padding: 20px 24px; color: #ffffff;">
-          <h2 style="margin: 0; font-size: 19px; font-weight: 700;">RSB TRANSMISSIONS (I) LTD.</h2>
-          <p style="margin: 4px 0 0 0; font-size: 13px; opacity: 0.95;">New Dispatch Plan Added &bull; ${customerDisplay}</p>
-        </div>
+      const custInfo = getCustomerInfo(group.customerName, group.vendorCode);
+      const customerDisplay = custInfo ? custInfo.displayName : (group.customerName || 'RSB Plant');
 
-        <div style="padding: 24px;">
-          <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin-bottom: 22px;">
-            <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
-              <tr>
-                <td style="padding: 6px 0; color: #64748b; width: 40%;"><strong>Customer:</strong></td>
-                <td style="padding: 6px 0; color: #0f172a; font-weight: 700;">${customerDisplay}</td>
-              </tr>
-              <tr>
-                <td style="padding: 6px 0; color: #64748b;"><strong>Uploaded By:</strong></td>
-                <td style="padding: 6px 0; color: #0f172a;">${uploader?.name || uploader?.username || 'Admin'} (@${uploader?.username || 'N/A'}) [${(uploader?.role || 'admin').toUpperCase()}]</td>
-              </tr>
-              <tr>
-                <td style="padding: 6px 0; color: #64748b;"><strong>Source:</strong></td>
-                <td style="padding: 6px 0; color: #0f172a;">${source} Upload</td>
-              </tr>
-              <tr>
-                <td style="padding: 6px 0; color: #64748b;"><strong>Total Planned Targets:</strong></td>
-                <td style="padding: 6px 0; color: #0284c7; font-weight: 700; font-size: 14px;">${totalParts} Part Numbers &bull; ${totalQuantity} Total Quantity</td>
-              </tr>
-            </table>
-          </div>
+      const subject = formatSubject(
+        `Dispatch Plan Added (${totalParts} Parts, ${totalQuantity} Total Qty) by ${uploader?.name || uploader?.username || 'Admin'}`,
+        group.customerName,
+        group.vendorCode
+      );
 
-          <h3 style="font-size: 14px; color: #1e293b; margin: 0 0 10px 0; border-bottom: 2px solid #0284c7; padding-bottom: 6px;">
-            Dispatch Plan Summary Preview ${plans.length > 10 ? `(First 10 of ${plans.length} items)` : ''}
-          </h3>
+      // Build Excel attachment containing the added dispatch plan(s)
+      const excelRows = [
+        ['SR No', 'Customer Name', 'Vendor Code', 'Part Number', 'Quantity', 'Schedule Date', 'Plan Date', 'Added By']
+      ];
 
-          <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 12px; border: 1px solid #cbd5e1;">
-            <thead>
-              <tr style="background-color: #0284c7; color: #ffffff;">
-                <th style="padding: 8px; text-align: center; border: 1px solid #0284c7; width: 50px;">#</th>
-                <th style="padding: 8px 12px; text-align: left; border: 1px solid #0284c7;">Part Number</th>
-                <th style="padding: 8px; text-align: center; border: 1px solid #0284c7;">Customer</th>
-                <th style="padding: 8px; text-align: right; border: 1px solid #0284c7; width: 80px;">Qty</th>
-                <th style="padding: 8px; text-align: center; border: 1px solid #0284c7; width: 100px;">Plan Date</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${previewRows}
-            </tbody>
-          </table>
+      groupPlans.forEach((p, idx) => {
+        excelRows.push([
+          idx + 1,
+          p.customer_name || customerDisplay,
+          p.vendor_code || group.vendorCode || '—',
+          p.part_number,
+          Number(p.quantity) || 0,
+          p.schedule_date || p.plan_date || new Date().toISOString().split('T')[0],
+          p.plan_date || new Date().toISOString().split('T')[0],
+          uploader?.name || uploader?.username || 'Admin'
+        ]);
+      });
 
-          <div style="background-color: #f0f9ff; border: 1px solid #bae6fd; border-radius: 6px; padding: 12px 16px; margin-top: 16px;">
-            <p style="margin: 0; color: #0369a1; font-size: 13px; font-weight: 600;">
-              📎 Attached Excel File: <span style="font-family: monospace;">Dispatch_Plan_${new Date().toISOString().split('T')[0]}.xlsx</span>
-            </p>
-            <p style="margin: 4px 0 0 0; color: #0284c7; font-size: 12px;">
-              The full spreadsheet with all ${totalParts} line items, schedule dates, and quantities is attached.
-            </p>
-          </div>
+      const ws = XLSX.utils.aoa_to_sheet(excelRows);
+      ws['!cols'] = [
+        { wch: 8 },  // SR No
+        { wch: 25 }, // Customer Name
+        { wch: 14 }, // Vendor Code
+        { wch: 18 }, // Part Number
+        { wch: 12 }, // Quantity
+        { wch: 16 }, // Schedule Date
+        { wch: 16 }, // Plan Date
+        { wch: 20 }, // Added By
+      ];
 
-          <p style="color: #94a3b8; font-size: 11px; margin: 20px 0 0 0; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 14px;">
-            Automated Notification &bull; RSB Despatch Management System
-          </p>
-        </div>
-      </div>
-    `;
-
-    enqueueMail({
-      to: recipients,
-      subject,
-      html,
-      attachments: [
-        {
-          filename: `Dispatch_Plan_${new Date().toISOString().split('T')[0]}.xlsx`,
-          content: excelBuffer,
-          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      // Header styling
+      for (let c = 0; c < 8; c++) {
+        const addr = XLSX.utils.encode_cell({ r: 0, c });
+        if (ws[addr]) {
+          ws[addr].s = {
+            fill: { fgColor: { rgb: '0F766E' } },
+            font: { color: { rgb: 'FFFFFF' }, bold: true },
+            alignment: { horizontal: 'center', vertical: 'center' }
+          };
         }
-      ]
-    });
+      }
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Dispatch_Plan');
+      const excelBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+      // HTML Table Preview (Top 10 parts)
+      const previewRows = groupPlans.slice(0, 10).map((p, i) => `
+        <tr style="border-bottom: 1px solid #e2e8f0; font-size: 12px;">
+          <td style="padding: 8px 10px; text-align: center; border: 1px solid #cbd5e1;">${i + 1}</td>
+          <td style="padding: 8px 12px; font-family: monospace; font-weight: 700; border: 1px solid #cbd5e1; color: #0f172a;">${p.part_number}</td>
+          <td style="padding: 8px 10px; text-align: center; border: 1px solid #cbd5e1;">${p.customer_name || customerDisplay}</td>
+          <td style="padding: 8px 10px; text-align: right; font-weight: 700; color: #0d9488; border: 1px solid #cbd5e1;">${p.quantity}</td>
+          <td style="padding: 8px 10px; text-align: center; border: 1px solid #cbd5e1;">${p.schedule_date || p.plan_date || '—'}</td>
+        </tr>
+      `).join('');
+
+      const html = `
+        <div style="font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;">
+          <div style="background: linear-gradient(135deg, #0284c7 0%, #0f766e 100%); padding: 20px 24px; color: #ffffff;">
+            <h2 style="margin: 0; font-size: 19px; font-weight: 700;">RSB TRANSMISSIONS (I) LTD.</h2>
+            <p style="margin: 4px 0 0 0; font-size: 13px; opacity: 0.95;">New Dispatch Plan Added &bull; ${customerDisplay}</p>
+          </div>
+
+          <div style="padding: 24px;">
+            <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin-bottom: 22px;">
+              <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                <tr>
+                  <td style="padding: 6px 0; color: #64748b; width: 40%;"><strong>Customer:</strong></td>
+                  <td style="padding: 6px 0; color: #0f172a; font-weight: 700;">${customerDisplay}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 6px 0; color: #64748b;"><strong>Uploaded By:</strong></td>
+                  <td style="padding: 6px 0; color: #0f172a;">${uploader?.name || uploader?.username || 'Admin'} (@${uploader?.username || 'N/A'}) [${(uploader?.role || 'admin').toUpperCase()}]</td>
+                </tr>
+                <tr>
+                  <td style="padding: 6px 0; color: #64748b;"><strong>Source:</strong></td>
+                  <td style="padding: 6px 0; color: #0f172a;">${source} Upload</td>
+                </tr>
+                <tr>
+                  <td style="padding: 6px 0; color: #64748b;"><strong>Total Planned Targets:</strong></td>
+                  <td style="padding: 6px 0; color: #0284c7; font-weight: 700; font-size: 14px;">${totalParts} Part Numbers &bull; ${totalQuantity} Total Quantity</td>
+                </tr>
+              </table>
+            </div>
+
+            <h3 style="font-size: 14px; color: #1e293b; margin: 0 0 10px 0; border-bottom: 2px solid #0284c7; padding-bottom: 6px;">
+              Dispatch Plan Summary Preview ${groupPlans.length > 10 ? `(First 10 of ${groupPlans.length} items)` : ''}
+            </h3>
+
+            <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 12px; border: 1px solid #cbd5e1;">
+              <thead>
+                <tr style="background-color: #0284c7; color: #ffffff;">
+                  <th style="padding: 8px; text-align: center; border: 1px solid #0284c7; width: 50px;">#</th>
+                  <th style="padding: 8px 12px; text-align: left; border: 1px solid #0284c7;">Part Number</th>
+                  <th style="padding: 8px; text-align: center; border: 1px solid #0284c7;">Customer</th>
+                  <th style="padding: 8px; text-align: right; border: 1px solid #0284c7; width: 80px;">Qty</th>
+                  <th style="padding: 8px; text-align: center; border: 1px solid #0284c7; width: 100px;">Plan Date</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${previewRows}
+              </tbody>
+            </table>
+
+            <div style="background-color: #f0f9ff; border: 1px solid #bae6fd; border-radius: 6px; padding: 12px 16px; margin-top: 16px;">
+              <p style="margin: 0; color: #0369a1; font-size: 13px; font-weight: 600;">
+                📎 Attached Excel File: <span style="font-family: monospace;">Dispatch_Plan_${custInfo?.shortName || 'RSB'}_${new Date().toISOString().split('T')[0]}.xlsx</span>
+              </p>
+              <p style="margin: 4px 0 0 0; color: #0284c7; font-size: 12px;">
+                The full spreadsheet with all ${totalParts} line items, schedule dates, and quantities is attached.
+              </p>
+            </div>
+
+            <p style="color: #94a3b8; font-size: 11px; margin: 20px 0 0 0; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 14px;">
+              Automated Notification &bull; RSB Despatch Management System
+            </p>
+          </div>
+        </div>
+      `;
+
+      enqueueMail({
+        to: recipients,
+        subject,
+        html,
+        attachments: [
+          {
+            filename: `Dispatch_Plan_${custInfo?.shortName || 'RSB'}_${new Date().toISOString().split('T')[0]}.xlsx`,
+            content: excelBuffer,
+            contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          }
+        ]
+      });
+    }
   } catch (err) {
     console.error('[MailService] notifyPlanAdd error:', err.message);
   }
@@ -334,12 +354,15 @@ export async function notifyPlanAdd({ uploader, plans, customerName, vendorCode,
  */
 export async function sendDailyReport({ targetDate = null, testRecipient = null, customerCode = null } = {}) {
   try {
-    // If targetDate not specified, default to yesterday's completed 24h
+    // If targetDate not specified, default to yesterday's completed 24h in IST
     let reportDateStr = targetDate;
     if (!reportDateStr) {
-      const d = new Date();
-      d.setDate(d.getDate() - 1);
-      reportDateStr = d.toISOString().split('T')[0];
+      const istNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+      istNow.setDate(istNow.getDate() - 1);
+      const y = istNow.getFullYear();
+      const m = String(istNow.getMonth() + 1).padStart(2, '0');
+      const d = String(istNow.getDate()).padStart(2, '0');
+      reportDateStr = `${y}-${m}-${d}`;
     }
 
     const [yearStr, monthStr] = reportDateStr.split('-');
@@ -517,7 +540,7 @@ export async function sendDailyReport({ targetDate = null, testRecipient = null,
           </div>
 
           <div style="padding: 24px;">
-            {/* KPI Badges */}
+            <!-- KPI Badges -->
             <div style="display: flex; gap: 12px; margin-bottom: 24px;">
               <div style="flex: 1; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 14px; text-align: center;">
                 <div style="color: #166534; font-size: 11px; font-weight: 700; text-transform: uppercase;">Day Scans (${reportDateStr})</div>
@@ -531,7 +554,7 @@ export async function sendDailyReport({ targetDate = null, testRecipient = null,
               </div>
             </div>
 
-            {/* Section 1: Day Scans */}
+            <!-- Section 1: Day Scans -->
             <h3 style="font-size: 15px; color: #0f172a; margin: 0 0 10px 0; border-bottom: 2px solid #0d9488; padding-bottom: 6px;">
               1. Day's Dispatch & Scanned Parts (${reportDateStr})
             </h3>
@@ -556,7 +579,7 @@ export async function sendDailyReport({ targetDate = null, testRecipient = null,
               </tbody>
             </table>
 
-            {/* Section 2: Month Cumulative (Sorted by last scan first) */}
+            <!-- Section 2: Month Cumulative (Sorted by last scan first) -->
             <h3 style="font-size: 15px; color: #0f172a; margin: 0 0 10px 0; border-bottom: 2px solid #0369a1; padding-bottom: 6px;">
               2. Month-to-Date Cumulative (Sorted by Most Recent Scan First)
             </h3>
@@ -629,7 +652,7 @@ export async function sendDailyReport({ targetDate = null, testRecipient = null,
  */
 export async function sendMonthlyReport({ year = null, month = null, testRecipient = null, customerCode = null } = {}) {
   try {
-    const now = new Date();
+    const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
     // Default to the previous month
     let targetYear = year;
     let targetMonth = month;

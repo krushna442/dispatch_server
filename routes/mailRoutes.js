@@ -50,6 +50,7 @@ router.get('/subscriptions', async (req, res) => {
         mail_daily_report: Boolean(u.mail_daily_report),
         mail_monthly_report: Boolean(u.mail_monthly_report),
       })),
+      queue: queueStats,
       queueStats
     });
   } catch (error) {
@@ -59,39 +60,38 @@ router.get('/subscriptions', async (req, res) => {
 });
 
 // ─── PUT /api/mail/subscriptions/:userId ────────────────────────────────────
-// Update mail notification preferences for a specific user
+// Update mail notification preferences for a specific user (supports partial updates)
 router.put('/subscriptions/:userId', async (req, res) => {
   try {
     const { userId } = req.params;
-    const {
-      mail_each_scan,
-      mail_plan_add,
-      mail_gate_pass,
-      mail_daily_report,
-      mail_monthly_report
-    } = req.body;
+    const allowedCols = [
+      'mail_each_scan',
+      'mail_plan_add',
+      'mail_gate_pass',
+      'mail_daily_report',
+      'mail_monthly_report'
+    ];
 
-    await execute(`
-      UPDATE users SET
-        mail_each_scan = ?,
-        mail_plan_add = ?,
-        mail_gate_pass = ?,
-        mail_daily_report = ?,
-        mail_monthly_report = ?
-      WHERE id = ?
-    `, [
-      mail_each_scan ? 1 : 0,
-      mail_plan_add ? 1 : 0,
-      mail_gate_pass ? 1 : 0,
-      mail_daily_report ? 1 : 0,
-      mail_monthly_report ? 1 : 0,
-      userId
-    ]);
+    const updates = [];
+    const params = [];
+    for (const col of allowedCols) {
+      if (req.body[col] !== undefined) {
+        updates.push(`${col} = ?`);
+        params.push(req.body[col] ? 1 : 0);
+      }
+    }
+
+    if (updates.length === 0) {
+      return res.status(400).json({ message: 'No email preference fields provided' });
+    }
+
+    params.push(userId);
+    await execute(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
 
     await logActivity(req, {
       action: 'USER_UPDATE',
       action_type: 'user',
-      description: `Updated email subscription preferences for user #${userId}`
+      description: `Updated email subscription preferences (${updates.map(u => u.split(' ')[0]).join(', ')}) for user #${userId}`
     });
 
     res.json({ message: 'Email preferences updated successfully' });
@@ -101,12 +101,13 @@ router.put('/subscriptions/:userId', async (req, res) => {
   }
 });
 
-// ─── POST /api/mail/subscriptions/batch ─────────────────────────────────────
+// ─── PUT /api/mail/subscriptions/batch/:columnName ──────────────────────────
 // Batch update all users for a specific toggle column (e.g. enable all gatepass)
 router.put('/subscriptions/batch/:columnName', async (req, res) => {
   try {
     const { columnName } = req.params;
-    const { enable } = req.body;
+    const rawEnable = req.body.enable !== undefined ? req.body.enable : req.body.value;
+    const isEnabled = Boolean(rawEnable);
 
     const allowedCols = [
       'mail_each_scan',
@@ -120,15 +121,21 @@ router.put('/subscriptions/batch/:columnName', async (req, res) => {
       return res.status(400).json({ message: 'Invalid subscription column' });
     }
 
-    await execute(`UPDATE users SET ${columnName} = ? WHERE is_active = 1`, [enable ? 1 : 0]);
+    if (isEnabled) {
+      await execute(
+        `UPDATE users SET ${columnName} = 1 WHERE is_active = 1 AND email IS NOT NULL AND TRIM(email) != ''`
+      );
+    } else {
+      await execute(`UPDATE users SET ${columnName} = 0 WHERE is_active = 1`);
+    }
 
     await logActivity(req, {
       action: 'SYSTEM_CONFIG',
       action_type: 'system',
-      description: `Batch ${enable ? 'enabled' : 'disabled'} "${columnName}" email notifications for all active users`
+      description: `Batch ${isEnabled ? 'enabled' : 'disabled'} "${columnName}" email notifications for all active users`
     });
 
-    res.json({ message: `Batch updated ${columnName} successfully` });
+    res.json({ message: `Batch ${isEnabled ? 'enabled' : 'disabled'} ${columnName.replace('mail_', '').replace('_', ' ')} successfully` });
   } catch (error) {
     console.error('Error batch updating subscriptions:', error);
     res.status(500).json({ message: 'Failed to batch update email preferences' });
@@ -194,7 +201,7 @@ router.post('/send-monthly-now', async (req, res) => {
 // Quick test to verify SMTP delivery
 router.post('/send-test', async (req, res) => {
   try {
-    const toEmail = req.body.email || req.user.email;
+    const toEmail = req.body.to || req.body.email || req.user.email;
     if (!toEmail) {
       return res.status(400).json({ message: 'Recipient email address is required' });
     }

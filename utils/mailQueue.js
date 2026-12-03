@@ -16,6 +16,7 @@ class MailQueue {
     this.totalSent = 0;
     this.totalFailed = 0;
     this.lastProcessedAt = null;
+    this.lastError = null;
     this.intervalMs = 1200; // 1.2s delay between messages to respect SMTP pool limits
   }
 
@@ -58,9 +59,11 @@ class MailQueue {
         });
         this.totalSent++;
         this.lastProcessedAt = new Date();
+        this.lastError = null;
         console.log(`[MailQueue] Delivered: "${item.subject}" (Remaining in queue: ${this.queue.length})`);
       } catch (err) {
         this.totalFailed++;
+        this.lastError = err.message || String(err);
         console.error(`[MailQueue] Failed sending "${item.subject}":`, err.message || err);
 
         // Retry transient errors once if retries < 1
@@ -83,10 +86,13 @@ class MailQueue {
   getStats() {
     return {
       pending: this.queue.length,
+      queueLength: this.queue.length,
       totalSent: this.totalSent,
       totalFailed: this.totalFailed,
       isProcessing: this.isProcessing,
-      lastProcessedAt: this.lastProcessedAt
+      lastProcessedAt: this.lastProcessedAt,
+      lastSentAt: this.lastProcessedAt,
+      lastError: this.lastError
     };
   }
 }

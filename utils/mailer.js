@@ -5,25 +5,35 @@ import dotenv from "dotenv";
 dotenv.config();
 
 // ─── Pooled SMTP transporter ────────────────────────────────────────────────
-// pool:true  → nodemailer keeps one persistent SMTP connection open and
-//              queues all outgoing messages through it instead of opening
-//              a new TCP+TLS handshake for every email.
-// maxConnections:2 → never open more than 2 simultaneous connections to Gmail.z
-// rateDelta / rateLimit → max 3 messages per 5 s to avoid SMTP rate limiting.
-const transporter = nodemailer.createTransport({
+// Reads MAIL_HOST, MAIL_PORT, MAIL_SECURE, MAIL_SERVICE, MAIL_USER, MAIL_PASSWORD
+// from .env (with safe cPanel defaults for mail.rsblko.in:465 SSL).
+const mailHost = process.env.MAIL_HOST || "mail.rsblko.in";
+const mailPort = Number(process.env.MAIL_PORT || 465);
+const mailSecure = process.env.MAIL_SECURE !== undefined
+  ? process.env.MAIL_SECURE === "true"
+  : mailPort === 465;
+
+const transporterConfig = {
   pool: true,            // ← reuse connection instead of reconnecting each time
-  maxConnections: 2,     // ← cap concurrent connections (was unlimited)
+  maxConnections: 2,     // ← cap concurrent connections
   maxMessages: Infinity,
   rateDelta: 5000,       // sliding window in ms
   rateLimit: 3,          // max messages per rateDelta window
-      host: "mapi.mailngx.com",
-      port: 587, // try 587 first
-      secure: false, // true if using 465
   auth: {
     user: process.env.MAIL_USER,
     pass: process.env.MAIL_PASSWORD,
   },
-});
+};
+
+if (process.env.MAIL_SERVICE) {
+  transporterConfig.service = process.env.MAIL_SERVICE;
+} else {
+  transporterConfig.host = mailHost;
+  transporterConfig.port = mailPort;
+  transporterConfig.secure = mailSecure;
+}
+
+const transporter = nodemailer.createTransport(transporterConfig);
 
 // Log transporter events for debugging
 transporter.on("error", (err) => {
@@ -84,7 +94,7 @@ export const sendMail = async ({ to, subject, html, attachments = [], cc }) => {
 
     const mailOptions = {
       from: {
-        name: "rsb lko",
+        name: process.env.MAIL_FROM_NAME || "RSB Dispatch System",
         address: process.env.MAIL_USER,
       },
       to:          Array.isArray(to) ? to.join(",") : to,
@@ -92,6 +102,11 @@ export const sendMail = async ({ to, subject, html, attachments = [], cc }) => {
       html,
       attachments,
     };
+
+    const replyTo = process.env.MAIL_REPLY_TO || process.env.MAIL_FROM_ADDRESS;
+    if (replyTo && replyTo !== process.env.MAIL_USER) {
+      mailOptions.replyTo = replyTo;
+    }
 
     if (cc) {
       mailOptions.cc = Array.isArray(cc) ? cc.join(",") : cc;
