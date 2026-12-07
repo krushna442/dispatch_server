@@ -322,6 +322,15 @@ async function bootstrap() {
       )
     `);
 
+    await execute(`
+      CREATE TABLE IF NOT EXISTS scheduled_job_runs (
+        job_name VARCHAR(64) NOT NULL,
+        run_key VARCHAR(32) NOT NULL,
+        executed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (job_name, run_key)
+      )
+    `);
+
     // Add mail subscription columns to users table
     try { await execute('ALTER TABLE users ADD COLUMN mail_each_scan BOOLEAN DEFAULT FALSE'); } catch (err) {}
     try { await execute('ALTER TABLE users ADD COLUMN mail_plan_add BOOLEAN DEFAULT FALSE'); } catch (err) {}
