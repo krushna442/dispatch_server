@@ -165,6 +165,69 @@ router.get('/', async (req, res) => {
   }
 });
 
+// Shared helper to upsert a dispatch plan item (merges with open non-gate-passed plan if same user/part/customer)
+async function upsertPlanRecord({
+  userId,
+  partNumber,
+  quantity,
+  customer,
+  vendor,
+  targetDate,
+  scheduleDate
+}) {
+  const cleanPart = String(partNumber || '').trim().toUpperCase();
+  const qty = Number(quantity);
+  if (!cleanPart || !Number.isFinite(qty) || qty <= 0) {
+    return null;
+  }
+
+  let existing = [];
+  if (customer) {
+    existing = await query(
+      `SELECT * FROM despatch_plans 
+       WHERE user_id = ? 
+         AND part_number = ? 
+         AND gate_pass_number IS NULL
+         AND (customer_name = ? OR (vendor_code IS NOT NULL AND vendor_code != '' AND vendor_code = ?))
+         AND (plan_date = ? OR (plan_date < ? AND status = 'pending' AND balance_quantity > 0))
+       ORDER BY (plan_date = ?) DESC, plan_date DESC, id DESC
+       LIMIT 1`,
+      [userId, cleanPart, customer, vendor || '', targetDate, targetDate, targetDate]
+    );
+  } else {
+    existing = await query(
+      `SELECT * FROM despatch_plans 
+       WHERE user_id = ? 
+         AND part_number = ? 
+         AND gate_pass_number IS NULL
+         AND (customer_name IS NULL OR customer_name = '')
+         AND (plan_date = ? OR (plan_date < ? AND status = 'pending' AND balance_quantity > 0))
+       ORDER BY (plan_date = ?) DESC, plan_date DESC, id DESC
+       LIMIT 1`,
+      [userId, cleanPart, targetDate, targetDate, targetDate]
+    );
+  }
+
+  if (existing.length > 0) {
+    const e = existing[0];
+    const newQuantity = Number(e.quantity) + qty;
+    const newBalance = Number(e.balance_quantity) + qty;
+    const newStatus = newBalance > 0 ? 'pending' : 'completed';
+
+    await execute(
+      'UPDATE despatch_plans SET quantity = ?, balance_quantity = ?, status = ?, vendor_code = COALESCE(?, vendor_code), updated_at = NOW() WHERE id = ?',
+      [newQuantity, newBalance, newStatus, vendor, e.id]
+    );
+    return { action: 'updated', id: e.id, quantity: newQuantity, balance_quantity: newBalance, status: newStatus };
+  }
+
+  const insertRes = await execute(
+    "INSERT INTO despatch_plans (user_id, part_number, quantity, balance_quantity, scanned_quantity, status, plan_date, schedule_date, customer_name, vendor_code) VALUES (?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?)",
+    [userId, cleanPart, qty, qty, targetDate, scheduleDate || targetDate, customer, vendor]
+  );
+  return { action: 'created', id: insertRes.insertId, quantity: qty, balance_quantity: qty, status: 'pending' };
+}
+
 router.post('/import', authorizeRoles('admin', 'sales'), async (req, res) => {
   try {
     const plans = req.body;
@@ -177,8 +240,8 @@ router.post('/import', authorizeRoles('admin', 'sales'), async (req, res) => {
     for (const plan of plans) {
       const { part_number, quantity, user_id, customer_name, vendor_code, schedule_date, plan_date } = plan;
       const targetUserId = user_id || req.user.id;
-      const rawCustomer = (customer_name && customer_name.trim()) || req.user.customer_name || null;
-      const rawVendor = (vendor_code && vendor_code.trim()) || req.user.vendor_code || null;
+      const rawCustomer = (customer_name && String(customer_name).trim()) || req.user.customer_name || null;
+      const rawVendor = (vendor_code && String(vendor_code).trim()) || req.user.vendor_code || null;
       const normalized = normalizeCustomerPreset(rawCustomer, rawVendor);
       const customer = normalized.customer_name;
       let vendor = normalized.vendor_code;
@@ -200,33 +263,16 @@ router.post('/import', authorizeRoles('admin', 'sales'), async (req, res) => {
           }
         }
       }
-      
-      let existing;
-      if (customer) {
-        existing = await query(
-          'SELECT * FROM despatch_plans WHERE user_id = ? AND customer_name = ? AND part_number = ? AND plan_date = ?',
-          [targetUserId, customer, part_number, targetDate]
-        );
-      } else {
-        existing = await query(
-          'SELECT * FROM despatch_plans WHERE user_id = ? AND (customer_name IS NULL OR customer_name = "") AND part_number = ? AND plan_date = ?',
-          [targetUserId, part_number, targetDate]
-        );
-      }
-      
-      if (existing.length > 0) {
-        const e = existing[0];
-        const newBalance = e.balance_quantity + quantity;
-        await execute(
-          'UPDATE despatch_plans SET quantity = quantity + ?, balance_quantity = ?, vendor_code = COALESCE(?, vendor_code), updated_at = NOW() WHERE id = ?',
-          [quantity, newBalance, vendor, e.id]
-        );
-      } else {
-        await execute(
-          "INSERT INTO despatch_plans (user_id, part_number, quantity, balance_quantity, scanned_quantity, status, plan_date, schedule_date, customer_name, vendor_code) VALUES (?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?)",
-          [targetUserId, part_number, quantity, quantity, targetDate, schedule_date || targetDate, customer, vendor]
-        );
-      }
+
+      await upsertPlanRecord({
+        userId: targetUserId,
+        partNumber: part_number,
+        quantity,
+        customer,
+        vendor,
+        targetDate,
+        scheduleDate: schedule_date || targetDate
+      });
     }
     
     emitToAll('despatch:plans-changed', { action: 'import' });
@@ -257,8 +303,8 @@ router.post('/', authorizeRoles('admin', 'sales'), async (req, res) => {
     const { part_number, quantity, user_id, plan_date, schedule_date, customer_name, vendor_code } = req.body;
     const targetUserId = user_id || req.user.id;
     const date = plan_date || new Date().toISOString().split('T')[0];
-    const rawCustomer = (customer_name && customer_name.trim()) || req.user.customer_name || null;
-    const rawVendor = (vendor_code && vendor_code.trim()) || req.user.vendor_code || null;
+    const rawCustomer = (customer_name && String(customer_name).trim()) || req.user.customer_name || null;
+    const rawVendor = (vendor_code && String(vendor_code).trim()) || req.user.vendor_code || null;
     const normalized = normalizeCustomerPreset(rawCustomer, rawVendor);
     const customer = normalized.customer_name;
     let vendor = normalized.vendor_code;
@@ -279,24 +325,33 @@ router.post('/', authorizeRoles('admin', 'sales'), async (req, res) => {
       }
     }
 
-    await execute(
-      "INSERT INTO despatch_plans (user_id, part_number, quantity, balance_quantity, scanned_quantity, status, plan_date, schedule_date, customer_name, vendor_code) VALUES (?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?)",
-      [targetUserId, part_number, quantity, quantity, date, schedule_date || date, customer, vendor]
-    );
+    const result = await upsertPlanRecord({
+      userId: targetUserId,
+      partNumber: part_number,
+      quantity,
+      customer,
+      vendor,
+      targetDate: date,
+      scheduleDate: schedule_date || date
+    });
+
+    if (!result) {
+      return res.status(400).json({ message: 'Valid part number and positive quantity are required' });
+    }
     
-    emitToAll('despatch:plans-changed', { action: 'create' });
+    emitToAll('despatch:plans-changed', { action: result.action === 'updated' ? 'update' : 'create' });
     await logActivity(req, {
-      action: 'PLAN_CREATE',
+      action: result.action === 'updated' ? 'PLAN_UPDATE' : 'PLAN_CREATE',
       action_type: 'plan',
-      description: `Created plan for part ${part_number} (Qty: ${quantity})${customer ? ` for customer "${customer}"` : ''}`
+      description: `${result.action === 'updated' ? 'Added to existing' : 'Created'} plan for part ${String(part_number).trim().toUpperCase()} (+Qty: ${quantity}, Total: ${result.quantity})${customer ? ` for customer "${customer}"` : ''}`
     });
 
     // Asynchronously notify subscribed users
     notifyPlanAdd({
       uploader: req.user,
       plans: [{
-        part_number,
-        quantity,
+        part_number: String(part_number).trim().toUpperCase(),
+        quantity: Number(quantity),
         schedule_date: schedule_date || date,
         plan_date: date,
         customer_name: customer,
@@ -307,7 +362,10 @@ router.post('/', authorizeRoles('admin', 'sales'), async (req, res) => {
       source: 'Manual Form'
     }).catch((err) => console.error('[PlanMail] Notification error:', err?.message || err));
 
-    res.status(201).json({ message: 'Plan created successfully' });
+    res.status(result.action === 'updated' ? 200 : 201).json({
+      message: result.action === 'updated' ? 'Quantity added to existing plan successfully' : 'Plan created successfully',
+      plan: result
+    });
   } catch (error) {
     console.error('Error creating plan:', error);
     res.status(500).json({ message: 'Server error' });
