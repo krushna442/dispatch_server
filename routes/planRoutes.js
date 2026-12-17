@@ -119,7 +119,7 @@ router.get('/', async (req, res) => {
     if (startDate && endDate) {
       if (startDate === endDate) {
         if (startDate === today) {
-          sql += " AND (dp.plan_date = ? OR (dp.plan_date < ? AND dp.status = 'pending' AND dp.balance_quantity > 0))";
+          sql += " AND (dp.plan_date = ? OR (dp.plan_date < ? AND dp.status = 'pending' AND dp.balance_quantity > 0 AND COALESCE(dp.is_historical, 0) = 0))";
           params.push(startDate, startDate);
         } else {
           sql += ' AND dp.plan_date = ?';
@@ -127,7 +127,7 @@ router.get('/', async (req, res) => {
         }
       } else {
         if (endDate >= today) {
-          sql += " AND ((dp.plan_date BETWEEN ? AND ?) OR (dp.plan_date < ? AND dp.status = 'pending' AND dp.balance_quantity > 0))";
+          sql += " AND ((dp.plan_date BETWEEN ? AND ?) OR (dp.plan_date < ? AND dp.status = 'pending' AND dp.balance_quantity > 0 AND COALESCE(dp.is_historical, 0) = 0))";
           params.push(startDate, endDate, startDate);
         } else {
           sql += ' AND dp.plan_date BETWEEN ? AND ?';
@@ -138,8 +138,8 @@ router.get('/', async (req, res) => {
       const dateFilter = singleDate || today;
       const isToday = dateFilter === today;
       if (isToday) {
-        // Include today's plans + pending carryovers
-        sql += " AND (dp.plan_date = ? OR (dp.plan_date < ? AND dp.status = 'pending' AND dp.balance_quantity > 0))";
+        // Include today's plans + active pending carryovers (exclude historical archive plans)
+        sql += " AND (dp.plan_date = ? OR (dp.plan_date < ? AND dp.status = 'pending' AND dp.balance_quantity > 0 AND COALESCE(dp.is_historical, 0) = 0))";
         params.push(dateFilter, dateFilter);
       } else {
         sql += ' AND dp.plan_date = ?';
@@ -188,6 +188,7 @@ async function upsertPlanRecord({
        WHERE user_id = ? 
          AND part_number = ? 
          AND gate_pass_number IS NULL
+         AND COALESCE(is_historical, 0) = 0
          AND (customer_name = ? OR (vendor_code IS NOT NULL AND vendor_code != '' AND vendor_code = ?))
          AND (plan_date = ? OR (plan_date < ? AND status = 'pending' AND balance_quantity > 0))
        ORDER BY (plan_date = ?) DESC, plan_date DESC, id DESC
@@ -200,6 +201,7 @@ async function upsertPlanRecord({
        WHERE user_id = ? 
          AND part_number = ? 
          AND gate_pass_number IS NULL
+         AND COALESCE(is_historical, 0) = 0
          AND (customer_name IS NULL OR customer_name = '')
          AND (plan_date = ? OR (plan_date < ? AND status = 'pending' AND balance_quantity > 0))
        ORDER BY (plan_date = ?) DESC, plan_date DESC, id DESC

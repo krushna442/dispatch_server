@@ -17,7 +17,7 @@ router.post('/', async (req, res) => {
 
   let connection;
   try {
-    let plansQuery = "SELECT * FROM despatch_plans WHERE status = 'completed' AND gate_pass_number IS NULL";
+    let plansQuery = "SELECT * FROM despatch_plans WHERE status = 'completed' AND gate_pass_number IS NULL AND COALESCE(is_historical, 0) = 0";
     let plansParams = [];
     if (req.user.role !== 'admin' && (req.user.customer_name || req.user.vendor_code)) {
       plansQuery += " AND (customer_name = ? OR vendor_code = ?)";

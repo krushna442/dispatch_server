@@ -61,8 +61,8 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser());
 
 const io = new Server(httpServer, {
@@ -330,6 +330,14 @@ async function bootstrap() {
         PRIMARY KEY (job_name, run_key)
       )
     `);
+
+    // Add historical archive support columns & performance indexes
+    try { await execute('ALTER TABLE despatch_plans ADD COLUMN is_historical BOOLEAN DEFAULT FALSE'); } catch (err) {}
+    try { await execute('ALTER TABLE despatch_plans ADD COLUMN hist_sig VARCHAR(64) DEFAULT NULL'); } catch (err) {}
+    try { await execute('ALTER TABLE despatch_plans ADD UNIQUE INDEX uniq_hist_sig (hist_sig)'); } catch (err) {}
+    try { await execute('ALTER TABLE despatch_plans ADD INDEX idx_plan_date_hist (plan_date, is_historical, status)'); } catch (err) {}
+    try { await execute('ALTER TABLE scan_logs ADD INDEX idx_scan_date (scan_date)'); } catch (err) {}
+    try { await execute('ALTER TABLE scan_logs ADD INDEX idx_scan_ym (scan_year, scan_month)'); } catch (err) {}
 
     // Add mail subscription columns to users table
     try { await execute('ALTER TABLE users ADD COLUMN mail_each_scan BOOLEAN DEFAULT FALSE'); } catch (err) {}
